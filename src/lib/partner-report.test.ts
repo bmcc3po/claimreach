@@ -46,9 +46,9 @@ test('successful login sets a path-limited HttpOnly cookie; read-only API expose
   assert.match(login.headers.get('set-cookie'), /Path=\/api\/pr-digital/i);
   const response = await h.route.GET(req('GET', undefined, cookie.value)), data = await response.json();
   assert.equal(response.status, 200); assert.match(response.headers.get('cache-control'), /no-store/); assert.match(response.headers.get('x-robots-tag'), /noindex/);
-  assert.deepEqual(Object.keys(data.rows[0]).sort(), ['name','phone','receivedAt','called','signed','signedAt','status','statusKey','deliveryGroup','speedMinutes','callDurationSeconds','state','lastActivityAt','notes','callHistory','attemptCount','inboundCount','manualLogCount','firstOutboundAt','lastOutboundAt','responseTimeReason','firmDeclined','claimReachReceivedAt','firstResponseOutboundAt','firmAudit','recordType','signatureProof','dqReason'].sort());
+  assert.deepEqual(Object.keys(data.rows[0]).sort(), ['name','phone','receivedAt','called','signed','signedAt','status','statusKey','deliveryGroup','speedMinutes','callDurationSeconds','state','lastActivityAt','notes','callHistory','attemptCount','inboundCount','manualLogCount','firstOutboundAt','lastOutboundAt','responseTimeReason','firmDeclined','claimReachReceivedAt','firstResponseOutboundAt','firmAudit','recordType','signatureProof','dqReason','publicCaseStatus','publicCaseNote'].sort());
   assert.equal(data.rows[0].signed, 'Yes'); assert.equal(data.rows[0].called, true);
-  assert.deepEqual(data.summary, { total: 1, signed: 1, signedClaims:1, additionalClaimants:0, unsigned: 0, verify: 0, called: 1, awaitingDelivery: 0, sentToFirm: 1, declined: 0, inProgress:0, lost:0, firmDeclined:0, signRate:1, averageSpeedMinutes:null, speedSamples:0 });
+  assert.deepEqual(data.summary, { total: 1, signed: 1, signedClaims:1, additionalClaimants:0, unsigned: 0, verify: 0, called: 1, awaitingDelivery: 1, sentToFirm: 0, declined: 0, inProgress:0, lost:0, firmDeclined:0, signRate:1, averageSpeedMinutes:null, speedSamples:0 });
   assert.ok(!JSON.stringify(data).includes(h.config.token_secret)); assert.ok(!h.db.ops.some(o => o.kind !== 'select'));
   const logout = await h.route.DELETE(req('DELETE')); assert.equal(logout.status, 200); assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
 });
@@ -105,7 +105,7 @@ test('summary and list share source scope; delivery uses receipts or owner confi
   leads.push(h.lead); claims.push(h.claim); signatures.push(h.signature);
   const report = partnerReportData(h.config, leads, claims, signatures, refs);
   assert.equal(report.rows.length, 6);
-  assert.deepEqual(report.summary, { total: 6, signed: 4, signedClaims:4, additionalClaimants:0, unsigned: 1, verify: 1, called: 6, awaitingDelivery: 1, sentToFirm: 1, declined: 2, inProgress:2, lost:0, firmDeclined:1, signRate:4/6, averageSpeedMinutes:null, speedSamples:0 });
+  assert.deepEqual(report.summary, { total: 6, signed: 4, signedClaims:4, additionalClaimants:0, unsigned: 1, verify: 1, called: 6, awaitingDelivery: 4, sentToFirm: 0, declined: 0, inProgress:2, lost:0, firmDeclined:0, signRate:4/6, averageSpeedMinutes:null, speedSamples:0 });
   for (const change of [{ archived_at: '2026-10-01' }, { firm_id: 'foreign' }, { claimant_name: 'TEST synthetic' }]) {
     const excluded = partnerReportData(h.config, leads.map(l => ({ ...l, ...change })), claims, signatures, refs);
     assert.equal(excluded.rows.length, 0); assert.ok(Object.values(excluded.summary).every(n => n === 0 || n === null));
@@ -119,10 +119,26 @@ test('imported owner-approved signature retains Yes with unknown original date; 
   h.lead.last_called_at = '2026-10-02T12:00:00Z';
   assert.equal(partnerReportRows(h.config, [h.lead], [h.claim], h.signatures, h.refs)[0].called, true);
 });
-test('recorded firm decline stays visible alongside signature, and uncertain signatures are never reported as unsigned', async () => {
+test('internal firm decline is withheld until BMC publication, while signature remains verified', async () => {
   const h = await partnerReportHarness(); h.signature.firmDecision = 'Firm declined'; h.signature.decisionKey = 'turned_down';
+  h.claim.answers={firm_outcome_audit:{phase:'Archived',notice_date:'2026-10-29',concern_key:'unreachable'}};
   let row = partnerReportRows(h.config, [h.lead], [h.claim], h.signatures, h.refs)[0];
-  assert.equal(row.status, 'Signed and declined'); assert.equal(row.signed, 'Yes');
+  assert.equal(row.status, 'Signed'); assert.equal(row.firmDeclined,false);
+  assert.equal(row.firmAudit?.firmPhase,null);assert.equal(row.firmAudit?.cancellationNoticeAt,null);
+  assert.equal(JSON.stringify(row).includes('unreachable'),false);
+  h.claim.answers.pr_digital_publication={source:'owner_partner_report',reviewer_role:'owner',status:'dropped',note:'BMC reviewed cancellation',published_at:'2026-12-01T10:00:00Z'};
+  row = partnerReportRows(h.config, [h.lead], [h.claim], h.signatures, h.refs)[0];
+  assert.equal(row.status,'Dropped');assert.equal(row.publicCaseNote,'BMC reviewed cancellation');assert.equal(row.firmDeclined,true);
   h.signature.state = 'verify'; row = partnerReportRows(h.config, [h.lead], [h.claim], h.signatures, h.refs)[0];
   assert.equal(row.signed, 'Check signature'); assert.equal(row.signedAt, null);
+});
+test('partner JSON contains no owner claim ID; owner preview may edit only signed approved cases',async()=>{
+  const h=await partnerReportHarness();
+  const external=partnerReportData(h.config,[h.lead],[h.claim],h.signatures,h.refs);
+  const owner=partnerReportData(h.config,[h.lead],[h.claim],h.signatures,h.refs,{},true);
+  assert.equal(external.rows[0].claimId,undefined);assert.equal(owner.rows[0].claimId,h.claim.id);
+  h.claim.answers={pr_digital_publication:{status:'signed_paid',source:'owner_partner_report',reviewer_role:'owner',published_at:'2026-12-01T10:00:00Z',note:''}};
+  const paid=partnerReportData(h.config,[h.lead],[h.claim],h.signatures,h.refs);
+  assert.equal(paid.rows[0].publicCaseStatus,'Signed & Paid');
+  assert.equal(paid.summary.sentToFirm,1);assert.equal(paid.summary.awaitingDelivery,0);
 });
