@@ -36,7 +36,7 @@ export async function PATCH(req: NextRequest) {
     const claimId = typeof body?.claimId === 'string' ? body.claimId : '';
     const status = body?.status;
     const note = typeof body?.note === 'string' ? body.note.trim() : '';
-    if (!/^[0-9a-f]{8}-[0-9a-f-]{27,36}$/i.test(claimId) ||
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(claimId) ||
         !['signed','signed_paid','dropped'].includes(status) ||
         note.length > 500 || (status === 'dropped' && !note))
       return reply({ error:'Choose a valid status and provide a drop reason.' },400);
