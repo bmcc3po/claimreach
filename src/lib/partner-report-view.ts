@@ -95,7 +95,7 @@ export const REPORT_COLUMNS: { key:ReportSortKey; label:string }[] = [
   {key:'name',label:'Full name'},{key:'phone',label:'Phone #'},{key:'receivedAt',label:'Date received'},
   {key:'attemptCount',label:'Outbound attempts'},{key:'inboundCount',label:'Inbound calls'},{key:'manualLogCount',label:'Manual logs'},{key:'firstOutboundAt',label:'First outbound call'},{key:'lastOutboundAt',label:'Latest outbound call'},{key:'called',label:'Call evidence'},{key:'signed',label:'Signed'},{key:'signedAt',label:'Date signed'},
   {key:'claimReachReceivedAt',label:'Received in ClaimReach'},{key:'firstResponseOutboundAt',label:'First outbound after ClaimReach receipt'},
-  {key:'status',label:'Current status'},{key:'firmDeclined',label:'Recorded firm decline'},{key:'speedMinutes',label:'Business-hours response time'},{key:'responseTimeReason',label:'Response time coverage'},
+  {key:'status',label:'Current status'},{key:'firmDeclined',label:'BMC-confirmed drop'},{key:'speedMinutes',label:'Business-hours response time'},{key:'responseTimeReason',label:'Response time coverage'},
   {key:'callDurationSeconds',label:'Call duration'},{key:'state',label:'State'},
   {key:'lastActivityAt',label:'Last activity'},{key:'dqReason',label:'Primary pre-sign DQ reason'},{key:'notes',label:'Notes'},
 ];
@@ -109,21 +109,15 @@ export function reportCell(row:PartnerReportRow,key:ReportSortKey) {
 }
 export function partnerCsv(rows:PartnerReportRow[]) {
   const escape = (v:string) => '"'+(/^[\\s]*[=+@-]/.test(v)?"'":'')+v.replace(/"/g,'""')+'"';
-  const firmAuditHeaders = ['Record type','Signature proof','Firm phase','Firm phase date','Cancellation notice date','Days from signing to firm event','Event date basis','30-day cancellation review','Firm report as of','30-day window ends','Days remaining','Days to notice','Days to archive (unverified)','Firm concern','Concern date','Concern resolved date'];
-  const auditCells = (row:PartnerReportRow) => [
+  const ownerHeaders = ['Record type','Signature proof','BMC signed status','30-day window ends','Days remaining','BMC-approved note'];
+  const ownerCells = (row:PartnerReportRow) => [
     row.recordType || 'original_lead', row.signatureProof || '',
-    row.firmAudit?.firmPhase || 'Not reported',
-    row.firmAudit?.firmPhaseAt || '',
-    row.firmAudit?.cancellationNoticeAt || '',
-    row.firmAudit?.daysFromSignToFirmEvent == null ? '' : String(row.firmAudit.daysFromSignToFirmEvent),
-    row.firmAudit?.firmEventBasis || '',
-    row.firmAudit?.thirtyDayReview || 'Not reported',
-    row.firmAudit?.firmReportAsOf || '',
-    row.firmAudit?.windowEndsAt || '', row.firmAudit?.remainingDays == null ? '' : String(row.firmAudit.remainingDays),
-    row.firmAudit?.daysToNotice == null ? '' : String(row.firmAudit.daysToNotice), row.firmAudit?.daysToArchive == null ? '' : String(row.firmAudit.daysToArchive),
-    row.firmAudit?.concern || '',row.firmAudit?.concernAt || '',row.firmAudit?.concernResolvedAt || '',
+    row.publicCaseStatus || (row.signed==='Yes'?'Signed':'Not signed'),
+    row.firmAudit?.windowEndsAt || '',
+    row.firmAudit?.remainingDays == null ? '' : String(row.firmAudit.remainingDays),
+    row.publicCaseNote || ''
   ];
-  const headers = [...REPORT_COLUMNS.map(c=>c.key === 'speedMinutes' ? `${c.label} (${RESPONSE_TIME_POLICY}; ${RESPONSE_TIME_BASIS})` : c.label),...firmAuditHeaders];
-  const data = rows.map(r=>[...REPORT_COLUMNS.map(c=>reportCell(r,c.key)),...auditCells(r)]);
+  const headers = [...REPORT_COLUMNS.map(c=>c.key === 'speedMinutes' ? `${c.label} (${RESPONSE_TIME_POLICY}; ${RESPONSE_TIME_BASIS})` : c.label),...ownerHeaders];
+  const data = rows.map(r=>[...REPORT_COLUMNS.map(c=>reportCell(r,c.key)),...ownerCells(r)]);
   return '\\uFEFF'+[headers,...data].map(r=>r.map(escape).join(',')).join('\\r\\n');
 }

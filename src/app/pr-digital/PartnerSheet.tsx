@@ -4,6 +4,7 @@ import type { PartnerReportRow, PartnerReportSummary } from '@/lib/partner-repor
 import { datePreset, inReportRange, receiptAgeCohorts, reportDay, summarizePartnerRows, groupPartnerRows, sortPartnerRows, partnerCsv, REPORT_COLUMNS, reportCell, reportDuration, type ReportSortKey } from '@/lib/partner-report-view';
 import { RESPONSE_TIME_BASIS, RESPONSE_TIME_POLICY } from '@/lib/partner-response-time';
 import PartnerClients from './PartnerClients';
+import OwnerPublicationControl from './OwnerPublicationControl';
 import './sheet.css';
 import './summary.css';
 
@@ -76,7 +77,7 @@ export default function PartnerSheet({ ownerPreview = false }: { ownerPreview?:b
   const summary = summarizePartnerRows(summaryRows);
   const rows = sortPartnerRows((invalidRange ? [] : allRows).filter(row =>
     inDateFilter(row,basis) &&
-    (!search.trim() || `${row.name} ${row.phone} ${row.status} ${row.state || ''} ${row.notes || ''} ${row.firmAudit?.firmPhase || ''} ${row.firmAudit?.thirtyDayReview || ''}`.toLowerCase().includes(search.trim().toLowerCase())) &&
+    (!search.trim() || `${row.name} ${row.phone} ${row.status} ${row.state || ''} ${row.notes || ''} ${row.publicCaseStatus || ''}`.toLowerCase().includes(search.trim().toLowerCase())) &&
     (!statusesSelected.length || statusesSelected.includes(row.status)) && (!state || (row.state || 'Not recorded') === state) &&
     (!uncalled || !row.called) &&
     (!bucket || bucket === 'progress' && row.signed !== 'Yes' && ['new','contacting','esign_sent'].includes(row.statusKey) ||
@@ -130,25 +131,37 @@ export default function PartnerSheet({ ownerPreview = false }: { ownerPreview?:b
             <button className="pr-metric" onClick={() => showClients('All clients','','progress')}><span>In progress</span><strong>{summary.inProgress}</strong><small>New + Contacting + e-Sign Sent →</small></button>
             <button className="pr-metric pr-metric-signed" onClick={() => showClients('Signed')}><span>Signed originating leads</span><strong>{summary.signed}</strong><small>{summary.signedClaims ?? summary.signed} signed claimant files, including {summary.additionalClaimants ?? 0} additional claimants →</small></button>
             <button className="pr-metric" onClick={() => showClients('All clients','','lost')}><span>Lost</span><strong>{summary.lost}</strong><small>Pre-sign DQ + closed →</small></button>
-            <button className="pr-metric" onClick={() => showClients('All clients','','firm-declined')}><span>Recorded firm declines</span><strong>{summary.firmDeclined}</strong><small>Recorded in ClaimReach · any signature state →</small></button>
+            <button className="pr-metric" onClick={() => showClients('All clients','','firm-declined')}><span>BMC-confirmed drops</span><strong>{summary.firmDeclined}</strong><small>Published by BMC after reviewing signed files →</small></button>
             <div className="pr-metric"><span>Sign rate</span><strong>{percent(summary.signRate)}</strong><small>Signed / Total leads</small></div>
             <div className="pr-metric"><span title={RESPONSE_TIME_POLICY}>Average business-hours response</span><strong className="pr-speed-value">{summary.averageSpeedMinutes == null ? '—' : reportDuration(summary.averageSpeedMinutes*60)}</strong><small>{summary.speedSamples} of {summary.total} leads with ClaimReach receipt + a later recorded outbound</small></div>
           </div>
           <div className="pr-metrics">
-            <div className="pr-metric"><span>Firm reported archived</span><strong>{summaryRows.filter(r=>r.firmAudit?.firmPhase==='Archived').length}</strong><small>Firm workflow status; cancellation date reviewed separately</small></div>
-            <div className="pr-metric"><span>Firm pending drop</span><strong>{summaryRows.filter(r=>r.firmAudit?.firmPhase==='Pending Drop').length}</strong><small>Not a confirmed cancellation</small></div>
-            <div className="pr-metric"><span>30-day review pending</span><strong>{summaryRows.filter(r=>r.firmAudit?.firmPhase==='Archived' && !r.firmAudit?.cancellationNoticeAt).length}</strong><small>Archive date is not the cancellation notice date</small></div>
+            <div className="pr-metric"><span>Signed · awaiting BMC update</span><strong>{summary.awaitingDelivery}</strong><small>Signing verified; no firm decision implied</small></div>
+            <div className="pr-metric"><span>Signed &amp; Paid</span><strong>{summary.sentToFirm}</strong><small>BMC-confirmed payment sent</small></div>
+            <div className="pr-metric"><span>Dropped</span><strong>{summary.declined}</strong><small>Only BMC-published drops</small></div>
           </div>
-          <p className="pr-data-note">{summary.total} originating leads and {summary.additionalClaimants ?? 0} additional claimants. Lead conversion uses originating leads only. Firm phases are dated snapshots. Archive dates and notice dates do not establish effective cancellation dates. Remaining days use 30 calendar days after the recorded signing date, in Pacific time. Missing dates remain unresolved.</p>
-          <section className="pr-summary-panel"><h2>30-day signed claimant audit</h2><p>All signed claimant files, including additional claimants. No payout is approved by this countdown.</p><div className="pr-compact-wrap"><table><thead><tr><th>Client</th><th>Signed</th><th>Window ends</th><th>Days left</th><th>Firm phase</th><th>Notice / days after sign</th><th>Concern / exception</th></tr></thead><tbody>{summaryRows.filter(r=>r.signed==='Yes').map(r=><tr key={r.name}><td>{r.name}{r.recordType==='additional_claimant'?' (additional claimant)':''}</td><td>{r.signedAt ? reportDay(r.signedAt):'Verify date'}</td><td>{r.firmAudit?.windowEndsAt || 'Unknown'}</td><td>{r.firmAudit?.remainingDays ?? 'Unknown'}</td><td>{r.firmAudit?.firmPhase || 'Not in firm snapshot'}</td><td>{r.firmAudit?.cancellationNoticeAt || 'Not verified'} / {r.firmAudit?.daysToNotice ?? 'Unknown'}</td><td>{r.firmAudit?.concern ? `${r.firmAudit.concern}${r.firmAudit.concernResolvedAt ? ` · resolved ${r.firmAudit.concernResolvedAt}`:''}` : r.firmAudit?.thirtyDayReview}</td></tr>)}</tbody></table></div></section>
-          <p className="pr-data-note">Recorded firm declines count only formal decisions recorded in ClaimReach for your authorized leads in this receipt-date range. Historical outcomes reported outside ClaimReach are not included. Missing decisions are not treated as approvals; internal drops are not firm declines.</p>
+          <p className="pr-data-note">{summary.total} originating leads and {summary.additionalClaimants ?? 0} additional claimants. Signed status is verified independently. BMC manually reviews post-sign outcomes and updates this dashboard weekly, including approved notes. Firm acceptance or decline is not inferred from internal records. The 30-day clock is informational and does not establish acceptance.</p>
+          <section className="pr-summary-panel"><h2>Signed claimant status</h2><p>Post-sign status is manual and published by BMC after review, normally weekly. All signed claimant files appear, including additional claimants.</p>
+            <div className="pr-compact-wrap"><table><thead><tr><th>Client</th><th>Date signed</th><th>30-day ends</th><th>Days left</th><th>BMC-published status</th><th>BMC note</th>{ownerPreview&&<th>Owner update (private)</th>}</tr></thead>
+              <tbody>{summaryRows.filter(r=>r.signed==='Yes').map((r,i)=><tr key={r.claimId || `${r.name}-${i}`}>
+                <td>{r.name}{r.recordType==='additional_claimant'?' (additional claimant)':''}</td>
+                <td>{r.signedAt?reportDay(r.signedAt):'Verify date'}</td>
+                <td>{r.firmAudit?.windowEndsAt || 'Verify date'}</td>
+                <td>{r.firmAudit?.remainingDays ?? 'Unknown'}</td>
+                <td><strong>{r.publicCaseStatus || 'Signed'}</strong></td>
+                <td>{r.publicCaseNote || 'BMC update pending'}</td>
+                {ownerPreview&&<td><OwnerPublicationControl row={r} onSaved={()=>void refresh()}/></td>}
+              </tr>)}</tbody>
+            </table></div>
+          </section>
+          <p className="pr-data-note">Historical firm reports are reviewed privately by BMC. This partner view never automatically exposes a law firm's acceptance, rejection, or archive decision.</p>
           <section className="pr-contact-strip" aria-label="Contact performance"><div><span>Outbound attempts</span><strong>{summaryRows.reduce((n,r)=>n+r.attemptCount,0).toLocaleString()}</strong><small>Linked provider calls</small></div><div><span>Leads with outbound attempts</span><strong>{summaryRows.filter(r=>r.attemptCount>0).length} / {summary.total}</strong><small>Within the selected received-date range</small></div><div><span>Inbound calls</span><strong>{summaryRows.reduce((n,r)=>n+r.inboundCount,0).toLocaleString()}</strong><small>Shown separately from outreach</small></div></section>
           <p className="pr-data-note">{RESPONSE_TIME_BASIS}. {RESPONSE_TIME_POLICY}. After-hours receipts start at the next opening; calls made before then count as 0 business minutes. Historical calls before ClaimReach import are excluded from this metric. Date filters still use original source receipt.</p>
           {summary.speedSamples < summary.total && <div className="pr-coverage"><strong>Response-time coverage: {summary.speedSamples} of {summary.total} leads</strong><p>{summaryRows.filter(r=>r.responseTimeReason==='ClaimReach receipt time missing').length} leads are missing the ClaimReach receipt time. Other uncovered leads have no verified outbound after that receipt. They are excluded from the average, not counted as zero. Call history remains available below.</p><button className="pr-secondary" onClick={()=>showClients()}>Explore client histories →</button></div>}
           {summary.verify > 0 && <button className="pr-check-signature" onClick={() => showClients('Check signature')}>{summary.verify} {summary.verify === 1 ? 'signature needs' : 'signatures need'} verification. View clients →</button>}
-          <div className="pr-summary-columns"><section className="pr-summary-panel"><h2>After signing</h2><p>Where verified signed files stand. Recorded firm declines above also include files without verified signatures.</p>
-            <dl className="pr-delivery-totals"><div><dt><i className="pr-dot pr-dot-wait" />Awaiting delivery</dt><dd>{summary.awaitingDelivery}</dd></div><div><dt><i className="pr-dot" />Sent to firm</dt><dd>{summary.sentToFirm}</dd></div><div><dt><i className="pr-dot pr-dot-declined" />Signed and declined / dropped</dt><dd>{summary.declined}</dd></div></dl>
-            <p className="pr-summary-note">Each verified signed file appears in one group. Declined / dropped includes firm declines and internal drops; it is not the firm-decline total. These groups add up to Signed.</p>
+          <div className="pr-summary-columns"><section className="pr-summary-panel"><h2>After signing</h2><p>Signed cases are published only after BMC reviews the status. No automatic firm-outcome disclosure.</p>
+            <dl className="pr-delivery-totals"><div><dt><i className="pr-dot pr-dot-wait" />Signed · BMC update pending</dt><dd>{summary.awaitingDelivery}</dd></div><div><dt><i className="pr-dot" />Signed &amp; Paid</dt><dd>{summary.sentToFirm}</dd></div><div><dt><i className="pr-dot pr-dot-declined" />Dropped · BMC confirmed</dt><dd>{summary.declined}</dd></div></dl>
+            <p className="pr-summary-note">Every signed file appears once. Paid and dropped require an explicit BMC update. The rest remain Signed, regardless of the firm's private workflow.</p>
           </section><section className="pr-summary-panel"><h2>Current statuses</h2><p>Select a status to see the clients.</p>
             <div className="pr-status-breakdown">{statuses.map(([label, count]) => <button key={label} onClick={() => showClients('All clients', label)}><span>{label}</span><strong>{count}</strong><span className="pr-status-track" aria-hidden="true"><span style={{ width: `${summary.total ? count / summary.total * 100 : 0}%` }} /></span></button>)}{!statuses.length && <p>No files to show yet.</p>}</div>
           </section></div>
@@ -159,7 +172,7 @@ export default function PartnerSheet({ ownerPreview = false }: { ownerPreview?:b
         <details className="pr-status-menu"><summary>Status ({statusesSelected.length || 'All'})</summary><div>{statusOptions.map(option=><label key={option}><input type="checkbox" checked={statusesSelected.includes(option)} onChange={e=>setStatusesSelected(e.target.checked?[...statusesSelected,option]:statusesSelected.filter(s=>s!==option))}/>{option}</label>)}<button className="pr-text" onClick={()=>setStatusesSelected([])}>Clear statuses</button></div></details>
         <label><span className="pr-sr">State</span><select value={state} onChange={e=>setState(e.target.value)}><option value="">All states</option>{stateOptions.map(s=><option key={s}>{s}</option>)}</select></label>
         <label className="pr-checkbox"><input type="checkbox" checked={uncalled} onChange={e=>setUncalled(e.target.checked)}/>Not called yet</label>
-        {bucket && <button className="pr-secondary" onClick={()=>setBucket('')}>{bucket === 'progress'?'In progress':bucket === 'firm-declined'?'Recorded firm declines':'Lost'} ×</button>}
+        {bucket && <button className="pr-secondary" onClick={()=>setBucket('')}>{bucket === 'progress'?'In progress':bucket === 'firm-declined'?'BMC-confirmed drops':'Lost'} ×</button>}
         <span className="pr-result-count" aria-live="polite">{rows.length} {rows.length === 1 ? 'client' : 'clients'}</span><button className="pr-secondary" onClick={exportCsv} disabled={!rows.length}>Export CSV</button></div>
         <div className="pr-mobile-sort pr-all-sort"><label>Sort by<select value={sort} onChange={e=>sortBy(e.target.value as ReportSortKey)}>{REPORT_COLUMNS.map(c=><option value={c.key} key={c.key}>{c.label}</option>)}</select></label><button className="pr-secondary" onClick={()=>setDirection(direction === 'asc'?'desc':'asc')}>{direction === 'asc'?'Ascending ↑':'Descending ↓'}</button></div>
         <p className="pr-data-note">Call duration is the recorded total and may include ring time; historical talk-only time is unavailable. Missing timestamps stay unrecorded.</p>

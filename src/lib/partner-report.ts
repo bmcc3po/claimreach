@@ -12,6 +12,11 @@ import { paxParentId } from './linked-files';
 export type PartnerReportRow = {
   // Firm phase and cancellation evidence, independently sourced from the source-system status.
   firmAudit?: PartnerFirmAudit;
+  /** Partner-facing signed case status, manually published by BMC. */
+  publicCaseStatus?: 'Signed' | 'Signed & Paid' | 'Dropped' | null;
+  publicCaseNote?: string | null;
+  /** Only present in the owner-preview API; never included in partner JSON. */
+  claimId?: string;
   recordType?: 'original_lead' | 'additional_claimant';
   signatureProof?: string;
   dqReason?: string | null;
@@ -58,7 +63,7 @@ export function partnerAllowedLeads(access: Pick<ReportAccess, 'firm_id' | 'scop
 /** The only public projection. Never spread a lead, signature row, or document. */
 export function partnerReportData(access: Pick<ReportAccess, 'firm_id' | 'campaign_id' | 'scope'>,
   leads: any[], claims: any[], signatures: SignatureReportRow[], refs: PartnerSourceRef[],
-  evidence: { calls?: any[]; notes?: any[]; activities?: any[]; callLogs?: any[]; dqReasons?: { key: string; label: string }[] } = {}) {
+  evidence: { calls?: any[]; notes?: any[]; activities?: any[]; callLogs?: any[]; dqReasons?: { key: string; label: string }[] } = {}, ownerPreview = false) {
   const allowed = partnerAllowedLeads(access,leads,refs);
   const rows: PartnerReportRow[] = allowed.flatMap(lead => {
     const original = access.scope === 'campaign' || refs.some(r=>r.partner_key === 'pr-digital' && sourceRefMatchesLead(r,lead));
@@ -68,10 +73,10 @@ export function partnerReportData(access: Pick<ReportAccess, 'firm_id' | 'campai
     const sig = signatures.find(s => s.claimId === matters[0].id);
     if (!sig || sig.archived || sig.test) return [];
     if (!original && sig.state !== 'signed') return [];
-    const firmDeclined = sig.decisionKey === 'turned_down';
-    const declined = sig.declined || firmDeclined;
-    // Keep unsigned workflow labels separate from the recorded firm decision.
-    const status = declined && sig.state === 'signed' ? resolveFileStatus({ status: 'signed_dropped' }).label : sig.status;
+    // Do NOT project an internal firm decision to the marketing partner.
+    // BMC alone publishes post-sign outcomes through the owner-only endpoint.
+    const internalDeclined = sig.declined || sig.decisionKey === 'turned_down';
+    const status = sig.status;
     const sole = claims.filter(c => c.lead_id === lead.id && c.firm_id === access.firm_id).length === 1;
     const claim = matters[0];
     const scoped = (r: any) => r.firm_id === access.firm_id && r.lead_id === lead.id &&
@@ -108,23 +113,37 @@ export function partnerReportData(access: Pick<ReportAccess, 'firm_id' | 'campai
     const key = sig.statusKey || claim.status || 'new';
     // A recorded call is progress even when a legacy import kept the New key.
     // This is a read-only presentation; signed/closed statuses take precedence.
-    const statusKey = !declined && sig.state === 'unsigned' && key === 'new' && called ? 'contacting' : key;
-    const displayStatus = statusKey !== key ? resolveFileStatus({ status: statusKey }).label : status;
-    const firmAudit = publicFirmOutcomeAudit(claim.answers, sig.state === 'signed' ? sig.signedAt : null);
-    // A firm archive is not proof of a formal, effective cancellation date.
-    const auditedStatus = declined ? displayStatus : firmAudit.firmPhase === 'Archived' ? 'Firm archived · cancellation date under review' :
-      firmAudit.firmPhase === 'Pending Drop' ? 'Firm pending drop' : displayStatus;
+    const statusKey = sig.state === 'signed' ? 'signed' :
+      !internalDeclined && sig.state === 'unsigned' && key === 'new' && called ? 'contacting' : key;
+    // Only explicit owner publication may change a signed case from "Signed".
+    // Intake answers, firm archives, firm decisions and agent notes are not publication.
+    const candidate = claim.answers?.pr_digital_publication;
+    const published = candidate?.source === 'owner_partner_report' && candidate?.reviewer_role === 'owner' &&
+      typeof candidate.published_at === 'string' && Number.isFinite(Date.parse(candidate.published_at));
+    const publicCaseStatus = sig.state !== 'signed' ? null :
+      published && candidate.status === 'signed_paid' ? 'Signed & Paid' as const :
+      published && candidate.status === 'dropped' ? 'Dropped' as const : 'Signed' as const;
+    const publicCaseNote = published && typeof candidate.note === 'string' && candidate.note.length <= 500
+      ? candidate.note : null;
+    const firmDeclined = publicCaseStatus === 'Dropped';
+    const displayStatus = sig.state === 'signed' ? publicCaseStatus! :
+      statusKey !== key ? resolveFileStatus({ status: statusKey }).label : status;
+    // Retain only an arithmetic 30-day clock; never serialize private firm audits.
+    const firmAudit = publicFirmOutcomeAudit({}, sig.state === 'signed' ? sig.signedAt : null);
+    const auditedStatus = displayStatus;
     const safeNotes = notes.filter(n=>!/(?:claimpoint|\binvoice|\bbilling|\bmargin|\bAR\b|\b7[ -]*day|seven[ -]*day|2[,.]?000)/i.test(n.body));
     const rawState = String(lead.mail_state || '').trim();
     const state = /^[a-z]{2}$/i.test(rawState) ? rawState.toUpperCase() : rawState || null;
-    const deliveryGroup = sig.state !== 'signed' ? null : declined ? 'declined' as const :
-      date(sig.deliveredAt) || sig.ownerSent === true ? 'sent' as const : 'awaiting' as const;
+    const deliveryGroup = sig.state !== 'signed' ? null : publicCaseStatus === 'Dropped' ? 'declined' as const :
+      publicCaseStatus === 'Signed & Paid' ? 'sent' as const : 'awaiting' as const;
     const dqReason = sig.state !== 'signed' && (sig.disqualified || ['not_interested','dead'].includes(statusKey)) ?
       (evidence.dqReasons ?? DEFAULT_DQ_REASONS).find(r=>r.key===claim.dq_reason_key)?.label || (claim.dq_reason_key==='declined'?'Declined, not interested':'Reason not documented') : null;
     return [{ recordType:original?'original_lead' as const:'additional_claimant' as const, signatureProof:sig.detail || 'Signature evidence report', dqReason,
       name: lead.claimant_name || [lead.first_name, lead.last_name].filter(Boolean).join(' ') || 'Name not recorded',
-      phone: lead.phone || '', receivedAt, firmAudit,
-      statusKey, deliveryGroup, state, lastActivityAt, notes: safeNotes[0]?.body.trim() || null,
+      phone: lead.phone || '', receivedAt, firmAudit, publicCaseStatus, publicCaseNote,
+      ...(ownerPreview ? { claimId: claim.id } : {}),
+      statusKey, deliveryGroup, state, lastActivityAt,
+      notes: sig.state === 'signed' ? publicCaseNote : safeNotes[0]?.body.trim() || null,
       speedMinutes, responseTimeReason, claimReachReceivedAt, firstResponseOutboundAt,
       callHistory: contact.history, attemptCount: contact.attemptCount, inboundCount: contact.inboundCount, manualLogCount: contact.manualLogCount,
       firstOutboundAt: first, lastOutboundAt: contact.lastOutboundAt,
