@@ -8,7 +8,7 @@ export async function loadReportAccess(db: any): Promise<ReportAccess | null> {
   if (result.error) throw new Error('Report access unavailable');
   return validReportAccess(result.data) ? result.data : null;
 }
-export async function loadPartnerReport(db: any, access: ReportAccess) {
+export async function loadPartnerReport(db: any, access: ReportAccess, ownerPreview = false) {
   // PR Digital must never expand to a whole campaign through configuration.
   if (access.report_key !== PARTNER_REPORT_KEY || access.scope !== 'approved_sources') throw new Error('Report source approvals required');
   // A configured campaign must belong to the configured firm and be INNO MVA.
@@ -52,5 +52,5 @@ export async function loadPartnerReport(db: any, access: ReportAccess) {
     db.from('dq_reasons').select('key,label'),
   ]);
   if (dqCatalog.error) throw new Error('Recorded DQ reasons unavailable');
-  return { ...partnerReportData(access, leads, claims, signatures, refs, { calls,notes,activities,callLogs,dqReasons:dqCatalog.data || [] }), updatedAt: new Date().toISOString() };
+  return { ...partnerReportData(access, leads, claims, signatures, refs, { calls,notes,activities,callLogs,dqReasons:dqCatalog.data || [] }, ownerPreview), updatedAt: new Date().toISOString() };
 }
