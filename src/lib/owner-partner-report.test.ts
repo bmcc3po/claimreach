@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
 import { test } from 'node:test';
 import fs from 'node:fs';import path from 'node:path';import ts from 'typescript';
 import { gateUser } from './gate';
@@ -59,4 +60,20 @@ test('disabled external reports and failed evidence queries fail closed in owner
 test('owner preview fails closed if PR Digital is misconfigured as whole campaign',async()=>{
   const h=await harness();h.report.config.scope='campaign';const r=await h.route.GET();
   assert.equal(r.status,503);assert.equal((await r.json()).rows,undefined);assert.equal(h.report.db.ops.length,0);
+});
+
+test('only authenticated owner may publish BMC partner statuses; cross-origin and unapproved cases are blocked',async()=>{
+  const h=await harness();
+  const make=(origin='https://claimreach.test',claimId='11111111-1111-4111-8111-111111111111')=>
+    new NextRequest('https://claimreach.test/api/owner/pr-digital-report',{
+      method:'PATCH',headers:{origin,'content-type':'application/json'},
+      body:JSON.stringify({claimId,status:'signed_paid',note:'BMC confirms payment sent'})
+    });
+  assert.equal((await h.route.PATCH(make('https://other.test'))).status,403);
+  h.setSignedIn(false);assert.equal((await h.route.PATCH(make())).status,401);
+  h.setSignedIn(true);h.account.role='agent';
+  assert.equal((await h.route.PATCH(make())).status,403);
+  h.account.role='owner';
+  assert.equal((await h.route.PATCH(make())).status,404,'unapproved case cannot be published');
+  assert.ok(h.report.db.ops.every(o=>o.kind==='select'),'unauthorized writes must not occur');
 });
